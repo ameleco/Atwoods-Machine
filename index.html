@@ -19,10 +19,11 @@
   <label>M1 (kg): <input id="m1Input" type="number" value="2" step="0.1" min="0.1" max="10"></label>
   <label>M2 (kg): <input id="m2Input" type="number" value="3" step="0.1" min="0.1" max="10"></label>
   <button id="playBtn">▶ Release</button>
+  <button id="resetBtn">🔄 Reset</button>
   <button id="copyBtn">📋 Copy Data</button>
 </div>
 
-<!-- Checkboxes -->
+<!-- Display options -->
 <div style="margin-bottom:10px;">
   <label><input type="checkbox" id="showX" checked> Position</label>
   <label><input type="checkbox" id="showV" checked> Velocity</label>
@@ -36,19 +37,8 @@
   <label style="margin-left:10px;">μ (coefficient): 
     <input id="muInput" type="number" value="0.2" step="0.05" min="0" max="2">
   </label>
-</div>
-
-<!-- Random error + view controls -->
-<div style="margin-bottom:10px;">
-  <label><input type="checkbox" id="enableRandomError"> Include Random Error</label>
-  <label style="margin-left:10px;">σ (m): 
-    <input id="sigmaInput" type="number" value="0.005" step="0.001" min="0" max="0.05">
-  </label>
-  <label style="margin-left:20px;">Data View: 
-    <select id="dataViewSelect">
-      <option value="raw" selected>Raw (Noisy)</option>
-      <option value="smooth">Smoothed</option>
-    </select>
+  <label style="margin-left:20px;">
+    <input type="checkbox" id="hiddenFriction"> Apply Hidden Friction
   </label>
 </div>
 
@@ -58,34 +48,10 @@
   <div style="transform:scale(0.9); transform-origin: top left;">
     <svg id="atwoodSVG" viewBox="0 0 720 700"
          style="border:1px solid #ccc; width:720px; height:700px;">
-      <rect x="40" y="120" width="560" height="24" fill="#bbb" />
+      <!-- Table -->
+      <rect x="40" y="120" width="560" height="24" fill="#bbb" id="tableRect" />
       <!-- Ruler -->
-      <g id="ruler">
-        <script type="text/javascript"><![CDATA[
-          (function() {
-            const g = document.currentScript.parentNode;
-            const len = 3, x0 = 40, y0 = 120, width = 560, h = 24;
-            const s = width / len, eps = 1e-6;
-            for (let m = 0; m <= len + eps; m += 0.1) {
-              const x = x0 + m * s;
-              const isWhole = Math.abs(m % 1) < eps, isHalf = Math.abs(m % 0.5) < eps && !isWhole;
-              const tick = document.createElementNS("http://www.w3.org/2000/svg", "line");
-              tick.setAttribute("x1", x); tick.setAttribute("y1", y0);
-              tick.setAttribute("x2", x); tick.setAttribute("y2", y0 + h*(isWhole?0.5:isHalf?0.4:0.3));
-              tick.setAttribute("stroke", "black");
-              tick.setAttribute("stroke-width", isWhole?"2":"1");
-              g.appendChild(tick);
-              if(isWhole||isHalf){
-                const txt = document.createElementNS("http://www.w3.org/2000/svg", "text");
-                txt.setAttribute("x", x); txt.setAttribute("y", y0 + h*0.7 + 12);
-                txt.setAttribute("font-size","12"); txt.setAttribute("text-anchor","middle");
-                txt.textContent = m.toFixed(1).replace(/\.0$/,"");
-                g.appendChild(txt);
-              }
-            }
-          })();
-        ]]></script>
-      </g>
+      <g id="ruler"></g>
 
       <!-- Pulley + blades -->
       <g id="pulleyGroup" transform="rotate(0,600,120)">
@@ -93,12 +59,19 @@
         <g id="blades"></g>
       </g>
 
+      <!-- Stopper -->
       <rect id="stopper" x="520" y="96" width="16" height="20" fill="brown"/>
+
+      <!-- Masses -->
       <rect id="m1" x="40" y="56" width="64" height="64" fill="red"/>
       <rect id="m2" x="600" y="160" width="64" height="64" fill="blue"/>
       <text id="m1Label" x="72" y="88" font-size="14" text-anchor="middle" fill="white">M1</text>
       <text id="m2Label" x="632" y="192" font-size="14" text-anchor="middle" fill="white">M2</text>
+
+      <!-- Rope -->
       <path id="rope" d="" stroke="black" stroke-width="3" fill="none"/>
+
+      <!-- Position marker -->
       <line id="posMarker" x1="40" y1="48" x2="40" y2="40" stroke="black" stroke-width="2"/>
       <text id="posLabel" x="40" y="38" font-size="12" text-anchor="middle">0 m</text>
     </svg>
@@ -109,231 +82,265 @@
     <div id="plot1"></div>
     <div id="plot2"></div>
     <div id="plot3"></div>
+    <div id="plot4"></div>
   </div>
 </div>
 
 <script>
 (() => {
-const g = 9.81, dt = 0.02, tableLengthM = 3;
-const svgWidth = 720, scaleFactor = svgWidth / tableLengthM;
-const massSize = 64, pulleyX = 600, pulleyY = 120, pulleyR = 32, stopperX = 520;
+const g = 9.81, dt = 0.02;
+const tableLengthM = 3; 
+const svgWidth = 720;
+const scaleFactor = svgWidth / tableLengthM;
+const massSize = 64;
+const pulleyX = 600, pulleyY = 120, pulleyR = 32;
+const stopperX = 520;
 
-let running=false, t=0, v=0;
-let tArr=[], xArr=[], vArr=[], aArr=[];
-let xRaw=[], vRaw=[], aRaw=[], xSmooth=[], vSmooth=[], aSmooth=[];
-let totalRope=0, initialM1X=40;
+let running = false, hasStarted = false;
+let t = 0, v = 0;
+let tArr=[], xArr=[], yArr=[], vArr=[], aArr=[];
+let totalRope = 0;
+let initialM1X = 40;
 
-const m1El=document.getElementById("m1"), m2El=document.getElementById("m2");
-const m1Label=document.getElementById("m1Label"), m2Label=document.getElementById("m2Label");
-const rope=document.getElementById("rope"), pulleyGroup=document.getElementById("pulleyGroup");
-const bladesGroup=document.getElementById("blades");
-const playBtn=document.getElementById("playBtn"), copyBtn=document.getElementById("copyBtn");
-const elapsedTime=document.getElementById("elapsedTime");
-const posMarker=document.getElementById("posMarker"), posLabel=document.getElementById("posLabel");
-const frictionCheckbox=document.getElementById("enableFriction");
-const muInput=document.getElementById("muInput");
-const enableRandomError=document.getElementById("enableRandomError");
-const sigmaInput=document.getElementById("sigmaInput");
-const dataViewSelect=document.getElementById("dataViewSelect");
+const m1El = document.getElementById("m1");
+const m2El = document.getElementById("m2");
+const m1Label = document.getElementById("m1Label");
+const m2Label = document.getElementById("m2Label");
+const rope = document.getElementById("rope");
+const pulleyGroup = document.getElementById("pulleyGroup");
+const bladesGroup = document.getElementById("blades");
+const playBtn = document.getElementById("playBtn");
+const resetBtn = document.getElementById("resetBtn");
+const copyBtn = document.getElementById("copyBtn");
+const elapsedTime = document.getElementById("elapsedTime");
+const posMarker = document.getElementById("posMarker");
+const posLabel = document.getElementById("posLabel");
+const frictionCheckbox = document.getElementById("enableFriction");
+const muInput = document.getElementById("muInput");
+const hiddenFriction = document.getElementById("hiddenFriction");
+const rulerGroup = document.getElementById("ruler");
 
-muInput.addEventListener("input",()=>{
- let val=parseFloat(muInput.value); if(isNaN(val))val=0;
- val=Math.min(Math.max(val,0),2); muInput.value=val.toFixed(2);
+// Build ruler (0.1 m ticks; longer/labeled at 0.5 and 1.0)
+function buildRuler() {
+  const tableX = 40, tableY = 120, tableWidth = 560, tableHeight = 24;
+  const scale = tableWidth / tableLengthM;
+  for (let m = 0; m <= 3.0001; m += 0.1) {
+    const x = tableX + m * scale;
+    const isWhole = Math.abs(m % 1) < 1e-6;
+    const isHalf = Math.abs(m % 0.5) < 1e-6 && !isWhole;
+    const tickHeight = tableHeight * (isWhole ? 0.5 : isHalf ? 0.4 : 0.3);
+    const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
+    line.setAttribute("x1", x);
+    line.setAttribute("x2", x);
+    line.setAttribute("y1", tableY);
+    line.setAttribute("y2", tableY + tickHeight);
+    line.setAttribute("stroke", "black");
+    line.setAttribute("stroke-width", isWhole ? "2" : "1");
+    rulerGroup.appendChild(line);
+    if (isWhole || isHalf) {
+      const text = document.createElementNS("http://www.w3.org/2000/svg", "text");
+      text.setAttribute("x", x);
+      text.setAttribute("y", tableY + tickHeight + 12);
+      text.setAttribute("font-size", "12");
+      text.setAttribute("fill", "black");
+      text.setAttribute("text-anchor", "middle");
+      text.textContent = m.toFixed(1).replace(/\.0$/, "");
+      rulerGroup.appendChild(text);
+    }
+  }
+}
+buildRuler();
+
+// Validate μ
+muInput.addEventListener("input", () => {
+  let val = parseFloat(muInput.value);
+  if (isNaN(val)) val = 0;
+  if (val < 0) val = 0;
+  if (val > 2) val = 2;
+  muInput.value = val.toFixed(2);
 });
 
-function createBlades(n=8){
-  bladesGroup.innerHTML='';
-  const d=2*Math.PI/n;
-  for(let i=0;i<n;i++){
-    if(i%2==0){
-      const a1=i*d,a2=(i+1)*d;
-      const p=document.createElementNS("http://www.w3.org/2000/svg","path");
-      p.setAttribute("d",`
+// Pinwheel blades
+function createBlades(numBlades=8) {
+  bladesGroup.innerHTML = "";
+  const step = 2 * Math.PI / numBlades;
+  for (let i = 0; i < numBlades; i++) {
+    const a1 = i * step, a2 = (i + 1) * step;
+    if (i % 2 === 0) {
+      const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      path.setAttribute("d", `
         M ${pulleyX},${pulleyY}
-        L ${pulleyX+pulleyR*Math.cos(a1)},${pulleyY+pulleyR*Math.sin(a1)}
-        A ${pulleyR},${pulleyR} 0 0,1 ${pulleyX+pulleyR*Math.cos(a2)},${pulleyY+pulleyR*Math.sin(a2)} Z`);
-      p.setAttribute("fill","black");
-      bladesGroup.appendChild(p);
+        L ${pulleyX + pulleyR * Math.cos(a1)},${pulleyY + pulleyR * Math.sin(a1)}
+        A ${pulleyR},${pulleyR} 0 0,1 ${pulleyX + pulleyR * Math.cos(a2)},${pulleyY + pulleyR * Math.sin(a2)}
+        Z`);
+      path.setAttribute("fill", "black");
+      bladesGroup.appendChild(path);
     }
   }
 }
 createBlades(8);
 
-function initPlots(){
-  const layout={margin:{t:20},height:160,autosize:true};
-  Plotly.newPlot("plot1",
-    [{x:[],y:[],name:"Theoretical",line:{color:"gray"}}],
-    {...layout,yaxis:{title:"Position (m)"},xaxis:{title:"Time (s)"}});
-  Plotly.newPlot("plot2",
-    [{x:[],y:[],name:"Theoretical",line:{color:"gray"}}],
-    {...layout,yaxis:{title:"Velocity (m/s)"},xaxis:{title:"Time (s)"}});
-  Plotly.newPlot("plot3",
-    [{x:[],y:[],name:"Theoretical",line:{color:"gray"}}],
-    {...layout,yaxis:{title:"Acceleration (m/s²)"},xaxis:{title:"Time (s)"}});
+// Plots
+function initPlots() {
+  const layoutCommon = { margin: { t: 20 }, height: 160, autosize: true };
+  Plotly.newPlot("plot1",[ {x:[], y:[], name:"M1 Pos.", line:{color:"red"}} ],
+    {...layoutCommon, yaxis:{title:"M1 Pos. (m)"}, xaxis:{matches:"x", showticklabels:false}});
+  Plotly.newPlot("plot2",[ {x:[], y:[], name:"M2 Pos.", line:{color:"blue"}} ],
+    {...layoutCommon, yaxis:{title:"M2 Pos. (m)"}, xaxis:{matches:"x", showticklabels:false}});
+  Plotly.newPlot("plot3",[ {x:[], y:[], name:"Velocity", line:{color:"green"}} ],
+    {...layoutCommon, yaxis:{title:"Vel. (m/s)"}, xaxis:{matches:"x", showticklabels:false}});
+  Plotly.newPlot("plot4",[ {x:[], y:[], name:"Acceleration", line:{color:"orange"}} ],
+    {...layoutCommon, yaxis:{title:"Accel. (m/s²)"}, xaxis:{title:"Time (s)", matches:"x"}});
 }
 initPlots();
 
-function reset(){
-  t=0;v=0;
-  tArr=[];xArr=[];vArr=[];aArr=[];
-  xRaw=[];vRaw=[];aRaw=[];xSmooth=[];vSmooth=[];aSmooth=[];
-  m1El.setAttribute("x",40);
-  m1El.setAttribute("y",pulleyY-pulleyR-massSize/2);
-  m2El.setAttribute("x",pulleyX);
-  m2El.setAttribute("y",pulleyY+pulleyR);
-  const m1Xc=40+massSize/2,m2Yc=parseFloat(m2El.getAttribute("y"))+massSize/2;
-  const Larc=Math.PI*pulleyR,L1=pulleyX-m1Xc,L2=m2Yc-(pulleyY-pulleyR);
-  totalRope=L1+Larc+L2; initialM1X=40;
-  running=false; updateRope(); updatePulleyRotation(); updateMarker();
-  elapsedTime.textContent="0.00 s";
+function reset() {
+  t = 0; v = 0;
+  tArr=[]; xArr=[]; yArr=[]; vArr=[]; aArr=[];
+  m1El.setAttribute("x", 40);
+  m1El.setAttribute("y", pulleyY - pulleyR - massSize/2);
+  m2El.setAttribute("x", pulleyX);
+  m2El.setAttribute("y", pulleyY + pulleyR);
+  const m1Xc = 40 + massSize/2;
+  const m2Yc = parseFloat(m2El.getAttribute("y")) + massSize/2;
+  const Larc = Math.PI * pulleyR;
+  const L1 = pulleyX - m1Xc;
+  const L2 = m2Yc - (pulleyY - pulleyR);
+  totalRope = L1 + Larc + L2;
+  initialM1X = 40;
+  running = false;
+  updateRope(); updatePulleyRotation(); updateMarker();
+  elapsedTime.textContent = "0.00 s";
   initPlots();
+  // ensure controls look ready to run
+  playBtn.textContent = "▶ Release";
+  resetBtn.disabled = false;
 }
 
-function updateRope(){
- const m1Xc=parseFloat(m1El.getAttribute("x"))+massSize/2;
- const m1Yc=parseFloat(m1El.getAttribute("y"))+massSize/2;
- const m2Xc=parseFloat(m2El.getAttribute("x"))+massSize/2;
- const m2Yc=parseFloat(m2El.getAttribute("y"))+massSize/2;
- const cx=pulleyX,cy=pulleyY,r=pulleyR;
- rope.setAttribute("d",`M ${m1Xc},${m1Yc} L ${cx},${cy-r} A ${r},${r} 0 0,1 ${cx+r},${cy} L ${m2Xc},${m2Yc}`);
-}
-function updatePulleyRotation(){
- const rot=(parseFloat(m1El.getAttribute("x"))-initialM1X)/pulleyR*(180/Math.PI);
- pulleyGroup.setAttribute("transform",`rotate(${rot},${pulleyX},${pulleyY})`);
-}
-function updateMarker(){
- const m1Xc=parseFloat(m1El.getAttribute("x"))+massSize/2;
- posMarker.setAttribute("x1",m1Xc); posMarker.setAttribute("x2",m1Xc);
- posLabel.setAttribute("x",m1Xc);
- posLabel.textContent=((m1Xc-40)/scaleFactor).toFixed(2)+" m";
- m1Label.setAttribute("x",m1Xc);
- m2Label.setAttribute("y",parseFloat(m2El.getAttribute("y"))+massSize/2);
+// helper: end-of-run state tidy
+function endRun() {
+  running = false;
+  playBtn.textContent = "▶ Release";
+  resetBtn.disabled = false;
 }
 
-function movingAverage(arr,n=5){
- if(arr.length<n)return arr;
- return arr.map((_,i)=> {
-   const start=Math.max(0,i-n+1);
-   const seg=arr.slice(start,i+1);
-   return seg.reduce((a,b)=>a+b,0)/seg.length;
- });
+function updateRope() {
+  const m1Xc = parseFloat(m1El.getAttribute("x")) + massSize/2;
+  const m1Yc = parseFloat(m1El.getAttribute("y")) + massSize/2;
+  const m2Xc = parseFloat(m2El.getAttribute("x")) + massSize/2;
+  const m2Yc = parseFloat(m2El.getAttribute("y")) + massSize/2;
+  rope.setAttribute("d", `M ${m1Xc},${m1Yc} L ${pulleyX},${pulleyY - pulleyR}
+    A ${pulleyR},${pulleyR} 0 0,1 ${pulleyX + pulleyR},${pulleyY} L ${m2Xc},${m2Yc}`);
 }
 
-function step(){
- const M1=parseFloat(m1Input.value),M2=parseFloat(m2Input.value);
- let mu=parseFloat(muInput.value); if(isNaN(mu))mu=0;
- mu=Math.min(Math.max(mu,0),2);
- const useFric=frictionCheckbox.checked;
- const useErr=enableRandomError.checked;
- const sigma=parseFloat(sigmaInput.value);
-
- let num=M2*g - (useFric?mu*M1*g:0);
- if(num<=0){num=0;running=false;}
- const a=num/(M1+M2);
- v+=a*dt;
-
- // --- detect if we will clamp to the stopper this frame ---
- let m1PxNext=parseFloat(m1El.getAttribute("x")) + v*dt*scaleFactor;
- let hitStopThisFrame = false;                    // NEW: track clamp on this step
- if(m1PxNext + massSize >= stopperX){
-   m1PxNext = stopperX - massSize;
-   hitStopThisFrame = true;                       // NEW
-   running = false;
- }
-
- const Larc=Math.PI*pulleyR;
- const L1=pulleyX-(m1PxNext + massSize/2);
- const L2=totalRope - L1 - Larc;
- const m2Y=(pulleyY-pulleyR)+L2 - massSize/2;
-
- m1El.setAttribute('x', m1PxNext);
- m2El.setAttribute('y', m2Y);
-
- updateRope(); updatePulleyRotation(); updateMarker();
-
- t += dt;
- const xTheoretical=(m1PxNext - 40)/scaleFactor;
- const vTheoretical=v;
- const aTheoretical=a;
- tArr.push(t);
- xArr.push(xTheoretical);
- vArr.push(vTheoretical);
- aArr.push(aTheoretical);
-
- // noisy position
- const noisy = xTheoretical + (useErr ? (Math.random()*2 - 1)*sigma : 0);
- xRaw.push(noisy);
-
- // --- SAFE DERIVATIVES (skip the clamp frame) ----------------
- if (useErr && !hitStopThisFrame) {              // NEW: avoid adding the spiky last derivative
-   if (xRaw.length > 1) {
-     const dv = (xRaw.at(-1) - xRaw.at(-2)) / dt;
-     vRaw.push(dv);
-     if (vRaw.length > 1) {
-       aRaw.push( (vRaw.at(-1) - vRaw.at(-2)) / dt );
-     }
-   }
- }
- // ------------------------------------------------------------
-
- elapsedTime.textContent = t.toFixed(2) + ' s';
-
- // compute smooth sets
- if(useErr){
-   xSmooth = movingAverage(xRaw,5);
-   vSmooth = movingAverage(vRaw,5);
-   aSmooth = movingAverage(aRaw,5);
- }
-
- // Graph updates
- const view = dataViewSelect.value;
- if(useErr){
-   const showSmooth = (view === "smooth");
-   const xx = showSmooth ? xSmooth : xRaw;
-   const vv = showSmooth ? vSmooth : vRaw;
-   const aa = showSmooth ? aSmooth : aRaw;
-
-   Plotly.react("plot1",[
-     {x:tArr, y:xArr, name:"Theoretical", line:{color:"gray"}},
-     {x:tArr.slice(0, xx.length), y:xx, name:showSmooth?"Smoothed":"Raw", line:{color:"red"}}
-   ],{margin:{t:20},height:160,yaxis:{title:"Position (m)"},xaxis:{title:"Time (s)"}});
-
-   Plotly.react("plot2",[
-     {x:tArr, y:vArr, name:"Theoretical", line:{color:"gray"}},
-     {x:tArr.slice(0, vv.length), y:vv, name:showSmooth?"Smoothed":"Raw", line:{color:"green"}}
-   ],{margin:{t:20},height:160,yaxis:{title:"Velocity (m/s)"},xaxis:{title:"Time (s)"}});
-
-   Plotly.react("plot3",[
-     {x:tArr, y:aArr, name:"Theoretical", line:{color:"gray"}},
-     {x:tArr.slice(0, aa.length), y:aa, name:showSmooth?"Smoothed":"Raw", line:{color:"orange"}}
-   ],{margin:{t:20},height:160,yaxis:{title:"Acceleration (m/s²)"},xaxis:{title:"Time (s)"}});
- } else {
-   Plotly.extendTraces("plot1",{x:[[t]],y:[[xTheoretical]]},[0]);
-   Plotly.extendTraces("plot2",{x:[[t]],y:[[vTheoretical]]},[0]);
-   Plotly.extendTraces("plot3",{x:[[t]],y:[[aTheoretical]]},[0]);
- }
+function updatePulleyRotation() {
+  const rotation = (parseFloat(m1El.getAttribute("x")) - initialM1X) / pulleyR * (180 / Math.PI);
+  pulleyGroup.setAttribute("transform", `rotate(${rotation},${pulleyX},${pulleyY})`);
 }
 
-function animate(){ if(!running) return; step(); if(running) requestAnimationFrame(animate); }
+function updateMarker() {
+  const m1Xc = parseFloat(m1El.getAttribute("x")) + massSize/2;
+  const m2Xc = parseFloat(m2El.getAttribute("x")) + massSize/2;
+  const m2Yc = parseFloat(m2El.getAttribute("y")) + massSize/2;
+  posMarker.setAttribute("x1", m1Xc);
+  posMarker.setAttribute("x2", m1Xc);
+  posLabel.setAttribute("x", m1Xc);
+  posLabel.textContent = ((m1Xc - 40)/scaleFactor).toFixed(2) + " m";
+  m1Label.setAttribute("x", m1Xc);
+  m1Label.setAttribute("y", parseFloat(m1El.getAttribute("y")) + massSize/2);
+  m2Label.setAttribute("x", m2Xc);
+  m2Label.setAttribute("y", m2Yc);
+}
+
+function step() {
+  const M1 = parseFloat(document.getElementById("m1Input").value);
+  const M2 = parseFloat(document.getElementById("m2Input").value);
+  let muUI = parseFloat(muInput.value) || 0;
+  muUI = Math.min(Math.max(muUI, 0), 2);
+
+  // Effective μ: visible friction (if enabled) + optional hidden baseline (0.011)
+  const muVisible = frictionCheckbox.checked ? muUI : 0;
+  const muHidden  = hiddenFriction.checked ? 0.011 : 0;
+  const muEff = muVisible + muHidden;
+
+  let numerator = M2*g - muEff*M1*g; // oppose motion along table
+  if (numerator <= 0) {
+    numerator = 0;
+    endRun(); // stuck: enable reset & set button back to Release
+  }
+  const a = numerator / (M1 + M2);
+
+  v += a*dt;
+  let m1Px = parseFloat(m1El.getAttribute("x")) + v*dt*scaleFactor;
+  if (m1Px + massSize >= stopperX) {
+    m1Px = stopperX - massSize;
+    endRun(); // hit stopper: end run cleanly
+  }
+
+  const Larc = Math.PI * pulleyR;
+  const L1 = pulleyX - (m1Px + massSize/2);
+  const L2 = totalRope - L1 - Larc;
+  const m2Y = (pulleyY - pulleyR) + L2 - massSize/2;
+
+  m1El.setAttribute("x", m1Px);
+  m2El.setAttribute("y", m2Y);
+
+  updateRope(); updatePulleyRotation(); updateMarker();
+
+  t += dt;
+  tArr.push(t);
+  xArr.push((m1Px - 40)/scaleFactor);
+  yArr.push((m2Y - pulleyY)/scaleFactor);
+  vArr.push(v);
+  aArr.push(a);
+  elapsedTime.textContent = t.toFixed(2) + " s";
+
+  Plotly.extendTraces("plot1", {x:[[t]], y:[[xArr.at(-1)]]}, [0]);
+  Plotly.extendTraces("plot2", {x:[[t]], y:[[yArr.at(-1)]]}, [0]);
+  Plotly.extendTraces("plot3", {x:[[t]], y:[[vArr.at(-1)]]}, [0]);
+  Plotly.extendTraces("plot4", {x:[[t]], y:[[aArr.at(-1)]]}, [0]);
+}
+
+function animate() {
+  if (!running) return;
+  step();
+  if (running) requestAnimationFrame(animate);
+}
+
 playBtn.onclick = () => {
- if(running){ running=false; playBtn.textContent="▶ Release"; }
- else{ reset(); running=true; playBtn.textContent="⏸ Pause"; requestAnimationFrame(animate); }
+  if (!hasStarted) { reset(); hasStarted = true; }
+  if (running) {
+    running = false;
+    playBtn.textContent = "▶ Release";
+    resetBtn.disabled = false;
+  } else {
+    running = true;
+    playBtn.textContent = "⏸ Pause";
+    resetBtn.disabled = true;
+    requestAnimationFrame(animate);
+  }
+};
+
+resetBtn.onclick = () => {
+  running = false; hasStarted = false;
+  reset();
 };
 
 copyBtn.onclick = () => {
- if(tArr.length<2){ alert("Run simulation first!"); return; }
- let tsv="time(s)\tx_theory(m)\tv_theory(m/s)\ta_theory(m/s²)\tx_raw(m)\tv_raw(m/s)\ta_raw(m/s²)\tx_smooth(m)\tv_smooth(m/s)\ta_smooth(m/s²)\n";
- const N=tArr.length;
- for(let i=0;i<N;i++){
-   const xv=xArr[i]?.toFixed(3)??"", vv=vArr[i]?.toFixed(3)??"", av=aArr[i]?.toFixed(3)??"";
-   const xr=xRaw[i]?.toFixed(3)??"", vr=vRaw[i]?.toFixed(3)??"", ar=aRaw[i]?.toFixed(3)??"";
-   const xs=xSmooth[i]?.toFixed(3)??"", vs=vSmooth[i]?.toFixed(3)??"", as=aSmooth[i]?.toFixed(3)??"";
-   tsv+=`${tArr[i].toFixed(3)}\t${xv}\t${vv}\t${av}\t${xr}\t${vr}\t${ar}\t${xs}\t${vs}\t${as}\n`;
- }
- const ta=document.createElement("textarea");
- ta.value=tsv; document.body.appendChild(ta); ta.select(); document.execCommand("copy");
- document.body.removeChild(ta);
- alert("Copied data to clipboard.");
+  if (tArr.length < 2) { alert("Run simulation first!"); return; }
+  let tsv = "time(s)\tm1_pos(m)\tm2_pos(m)\tvelocity(m/s)\tacceleration(m/s²)\n";
+  const N = 50;
+  for (let i=0; i<N; i++) {
+    const idx = Math.round(i*(tArr.length-1)/(N-1));
+    tsv += `${tArr[idx].toFixed(3)}\t${xArr[idx].toFixed(3)}\t${yArr[idx].toFixed(3)}\t${vArr[idx].toFixed(3)}\t${aArr[idx].toFixed(3)}\n`;
+  }
+  const ta = document.createElement("textarea");
+  ta.value = tsv;
+  document.body.appendChild(ta);
+  ta.select();
+  document.execCommand("copy");
+  document.body.removeChild(ta);
+  alert("Copied 50 rows to clipboard.");
 };
 
 reset();
@@ -341,3 +348,5 @@ reset();
 </script>
 </body>
 </html>
+
+
